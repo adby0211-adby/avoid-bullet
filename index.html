@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AVOID BULLET v0.6.16</title>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; touch-action: none; font-family: 'Pretendard', sans-serif; }
+        canvas { display: block; margin: 0 auto; }
+    </style>
+</head>
+<body>
+<script>
+/** [1] 8비트 사운드 합성 엔진 **/
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playSynth(freq, type, duration, vol, detune = 0) {
+    try {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        osc.detune.setValueAtTime(detune, audioCtx.currentTime);
+        gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    } catch(e) {}
+}
+
+/** [2] 메인 화면 Scene **/
+class MainScene extends Phaser.Scene {
+    constructor() { super('MainScene'); }
+    create() {
+        this.cameras.main.setBackgroundColor('#050505');
+        const best = localStorage.getItem('bulletVibeHighScore') || 0;
+        this.add.text(400, 150, 'AVOID BULLET', { fontSize: '64px', fill: '#0f0', fontWeight: 'bold' }).setOrigin(0.5);
+        this.add.text(400, 230, `최고 기록: ${best}초`, { fontSize: '24px', fill: '#ffcc00' }).setOrigin(0.5);
+        const startBtn = this.add.text(400, 320, '탭하여 시작', { fontSize: '32px', fill: '#fff' }).setOrigin(0.5);
+        this.tweens.add({ targets: startBtn, alpha: 0, duration: 800, yoyo: true, loop: -1 });
+
+        this.input.once('pointerdown', () => {
+            playSynth(523.25, 'square', 0.2, 0.1);
+            this.scene.start('GameScene');
+        });
+    }
+}
+
+/** [3] 게임 플레이 Scene **/
+class GameScene extends Phaser.Scene {
+    constructor() { super('GameScene'); }
+    create() {
+        this.isPaused = false;
+        this.isGameOver = false; 
+        this.gameTime = 0;
+        this.score = 0;
+        this.isTouching = false;
+        this.cameras.main.setBackgroundColor('#050505');
+
+        this.step = 0;
+        this.bgmTimer = this.time.addEvent({
+            delay: 150,
+            callback: this.playBgmStep,
+            callbackScope: this,
+            loop: true
+        });
+
+        if (!this.textures.exists('ship')) {
+            const graphics = this.add.graphics();
+            graphics.fillStyle(0x00ff00, 1);
+            graphics.fillTriangle(0, 0, 0, 30, 40, 15);
+            graphics.generateTexture('ship', 40, 30);
+            graphics.destroy();
+        }
+
+        this.player = this.physics.add.sprite(100, 225, 'ship');
+        this.player.setCollideWorldBounds(true);
+        this.enemies = this.physics.add.group();
+        
+        this.scoreText = this.add.text(16, 16, '현재: 0초', { fontSize: '20px', fill: '#fff' });
+        const highScore = localStorage.getItem('bulletVibeHighScore') || 0;
+        this.add.text(16, 45, `최고: ${highScore}초`, { fontSize: '16px', fill: '#ffcc00' });
+
+        this.pauseBtn = this.add.text(760, 35, 'II', { fontSize: '30px', fill: '#fff', backgroundColor: '#333', padding: {x:12, y:8} })
+            .setOrigin(0.5).setInteractive().setDepth(1000);
+        this.pauseBtn.on('pointerdown', (p, x, y, e) => { e.stopPropagation(); this.togglePause(); });
+
+        this.pauseMenu = this.add.container(400, 225).setDepth(500).setVisible(false);
+        this.pauseMenu.add([
+            this.add.rectangle(0, 0, 800, 450, 0x000000, 0.7),
+            this.add.text(0, 0, 'PAUSED', { fontSize: '48px', fill: '#fff', fontWeight: 'bold' }).setOrigin(0.5)
+        ]);
+
+        this.input.on('pointerdown', (p) => {
+            if (this.isPaused) { this.togglePause(); return; }
+            if (p.x < 700) { this.isTouching = true; playSynth(440, 'sine', 0.1, 0.1); }
+        });
+        this.input.on('pointerup', () => this.isTouching = false);
+
+        this.spawnTimer = this.time.addEvent({ delay: 600, callback: this.spawnBySchedule, callbackScope: this, loop: true });
+        this.physics.add.overlap(this.player, this.enemies, this.handleGameOver, null, this);
+    }
+
+    playBgmStep() {
+        if (this.isPaused || this.isGameOver) return;
+        const melodies = [55, 55, 65, 65, 49, 49, 52, 52];
+        const currentFreq = melodies[Math.floor(this.step / 2) % melodies.length];
+        if (this.step % 2 === 0) playSynth(currentFreq, 'triangle', 0.2, 0.1);
+        if (this.step % 2 === 1) playSynth(Math.random() * 1000 + 2000, 'sine', 0.03, 0.02);
+        if (this.score > 30 && this.step % 4 === 0) playSynth(currentFreq * 4, 'square', 0.1, 0.03);
+        this.step = (this.step + 1) % 16;
+    }
+
+    togglePause() {
+        this.isPaused = !this.isPaused;
+        if (this.isPaused) {
+            this.physics.world.pause = true; this.spawnTimer.paused = true; this.bgmTimer.paused = true;
+            this.tweens.pauseAll(); this.pauseMenu.setVisible(true); this.pauseBtn.setText('▶');
+            this.player.body.moves = false; this.enemies.getChildren().forEach(e => { if(e.body) e.body.moves = false; });
+        } else {
+            this.physics.world.pause = false; this.spawnTimer.paused = false; this.bgmTimer.paused = false;
+            this.tweens.resumeAll(); this.pauseMenu.setVisible(false); this.pauseBtn.setText('II');
+            this.isTouching = false; this.player.body.moves = true; this.enemies.getChildren().forEach(e => { if(e.body) e.body.moves = true; });
+        }
+    }
+
+    update(time, delta) {
+        if (this.isPaused || this.isGameOver) return;
+        this.gameTime += delta; this.score = Math.floor(this.gameTime / 1000);
+        this.scoreText.setText('현재: ' + this.score + '초');
+        if (this.isTouching) { this.player.setVelocityY(-280); this.player.setAngle(-15); }
+        else { this.player.setVelocityY(280); this.player.setAngle(15); }
+        this.enemies.getChildren().forEach(enemy => {
+            if (enemy.pattern === 'yellow') enemy.y += Math.sin(time / 100) * 4;
+            else if (enemy.pattern === 'purple') {
+                const trackSpeed = Math.abs(enemy.body.velocity.x) * 0.2;
+                if (this.player.y > enemy.y + 5) enemy.setVelocityY(trackSpeed);
+                else if (this.player.y < enemy.y - 5) enemy.setVelocityY(-trackSpeed);
+            }
+            else if (enemy.pattern === 'blue' && !enemy.splitDone && enemy.x < 450) this.splitBlue(enemy);
+            else if ((enemy.pattern === 'brown' || enemy.pattern === 'black') && enemy.x < 100 && !enemy.isStopping) this.stopAndWall(enemy);
+            if (enemy.x < -100) enemy.destroy();
+        });
+        if (this.score > 90) this.spawnTimer.delay = 1000 / (1.66 + (this.score - 90) * 0.01);
+    }
+
+    spawnBySchedule() {
+        let pool = ['red'];
+        if (this.score > 20) pool.push('yellow');
+        if (this.score > 40) pool.push('green');
+        if (this.score > 50) pool.push('brown', 'purple');
+        if (this.score > 70) pool.push('blue');
+        if (this.score > 90) pool.push('black');
+        this.createEnemy(Phaser.Utils.Array.GetRandom(pool));
+    }
+
+    createEnemy(type) {
+        const y = Phaser.Math.Between(20, 430);
+        let color, size = 15, speed = -250;
+        if (type === 'red') color = 0xff0000;
+        else if (type === 'yellow') color = 0xffff00;
+        else if (type === 'green') { color = 0x00ff00; size = 25; speed = -500; }
+        else if (type === 'blue') color = 0x0000ff;
+        else if (type === 'brown') color = 0x8b4513;
+        else if (type === 'purple') { color = 0x800080; speed = -200; }
+        else if (type === 'black') color = 0x333333;
+        const texName = 'circle_' + type;
+        if (!this.textures.exists(texName)) {
+            const circle = this.add.graphics();
+            circle.fillStyle(color, 1); circle.fillCircle(size, size, size);
+            circle.generateTexture(texName, size*2, size*2); circle.destroy();
+        }
+        const enemy = this.enemies.create(850, y, texName);
+        enemy.setCircle(size); enemy.setVelocityX(speed); enemy.pattern = type;
+    }
+
+    splitBlue(parent) {
+        parent.splitDone = true;
+        [0.5, -0.5].forEach(a => {
+            const child = this.enemies.create(parent.x, parent.y, parent.texture.key);
+            child.setCircle(15); child.setVelocityX(-300); child.setVelocityY(a * 200);
+        });
+        parent.destroy();
+    }
+
+    stopAndWall(enemy) {
+        enemy.isStopping = true; enemy.setVelocityX(0);
+        if (enemy.pattern === 'black') this.tweens.add({ targets: enemy, scale: 3, duration: 2000 });
+        this.time.delayedCall(2000, () => { if(enemy.active && !this.isPaused && !this.isGameOver) enemy.destroy(); });
+    }
+
+    handleGameOver() {
+        if (this.isGameOver) return;
+        this.isGameOver = true; this.physics.world.pause = true; this.spawnTimer.paused = true;
+        this.bgmTimer.remove(); this.tweens.pauseAll();
+        playSynth(150, 'sawtooth', 0.6, 0.2);
+        const highScore = localStorage.getItem('bulletVibeHighScore') || 0;
+        if (this.score > highScore) localStorage.setItem('bulletVibeHighScore', this.score);
+        this.player.setTint(0xff0000); this.pauseBtn.setVisible(false);
+        const goText = this.add.text(400, 225, `GAME OVER\n${this.score}초 생존\n\n탭하여 메인으로`, { fontSize: '32px', fill: '#fff', align: 'center', backgroundColor: '#000', padding: 20 }).setOrigin(0.5).setDepth(1001);
+        this.time.delayedCall(1000, () => { this.input.once('pointerdown', () => { this.scene.start('MainScene'); }); });
+    }
+}
+
+const config = { type: Phaser.AUTO, width: 800, height: 450, parent: document.body, physics: { default: 'arcade', arcade: { gravity: { y: 0 } } }, scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH }, scene: [MainScene, GameScene] };
+const game = new Phaser.Game(config);
+</script>
+</body>
+</html>
